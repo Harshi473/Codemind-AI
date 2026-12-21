@@ -1,0 +1,9 @@
+
+streamlit
+requests
+python-dotenv
+google-genai
+langgraph
+langchain-core
+pytest
+gitpython
