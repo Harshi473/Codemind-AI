@@ -328,8 +328,14 @@ class SoftwareDeveloperAgent:
     # ========================================================
     # 6. PROJECT FILE MANAGEMENT
     # ========================================================
-        def get_project_files(self):
-            return list_python_files(self.project_path)
+       
+    # ========================================================
+    # 6. PROJECT FILE MANAGEMENT
+    # ========================================================
+
+    def get_project_files(self):
+
+        return list_python_files(self.project_path)
 
 
     def get_target_file(self):
@@ -368,6 +374,7 @@ class SoftwareDeveloperAgent:
         ]
 
         return source_files[0] if source_files else files[0]
+
     
     # ========================================================
     # 7. PROJECT EXPLORATION
