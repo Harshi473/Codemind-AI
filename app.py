@@ -647,6 +647,10 @@ def show_homepage():
 # 6. SIGNUP
 # ==================================================
 
+# ==================================================
+# 6. SIGNUP
+# ==================================================
+
 def show_signup():
 
     st.title("📝 Create Your Account")
@@ -681,104 +685,86 @@ def show_signup():
             use_container_width=True
         )
 
-        if submitted:
+    if submitted:
 
-            if not name.strip() or not email.strip():
+        if not name.strip() or not email.strip() or not password or not confirm_password:
 
-                st.warning("Please fill in all fields.")
+            st.warning("Please fill in all fields.")
 
-            elif not re.fullmatch(
-                r"[^@\s]+@[^@\s]+\.[^@\s]+",
-                email.strip()
-            ):
+        elif not re.fullmatch(
+            r"[^@\s]+@[^@\s]+\.[^@\s]+",
+            email.strip()
+        ):
 
-                st.warning("Enter a valid email address.")
+            st.warning("Enter a valid email address.")
 
-            elif len(password) < 6:
+        elif len(password) < 6:
 
-                st.warning(
-                    "Password must contain at least 6 characters."
+            st.warning(
+                "Password must contain at least 6 characters."
+            )
+
+        elif password != confirm_password:
+
+            st.error("Passwords do not match.")
+
+        else:
+
+            with st.spinner("Creating your account..."):
+
+                result = signup_user(
+                    email.strip(),
+                    password,
+                    name.strip()
                 )
 
-            elif password != confirm_password:
+            if isinstance(result, dict) and result.get("success"):
 
-                st.error("Passwords do not match.")
+                user_data = result.get("data") or {}
+
+                user_email = (
+                    user_data.get("email")
+                    or email.strip()
+                )
+
+                user_name = (
+                    user_data.get("displayName")
+                    or user_data.get("name")
+                    or name.strip()
+                )
+
+                user_data["email"] = user_email
+                user_data["displayName"] = user_name
+
+                user_data["localId"] = (
+                    user_data.get("localId")
+                    or user_data.get("uid")
+                    or ""
+                )
+
+                st.session_state.logged_in = True
+                st.session_state.user = user_data
+                st.session_state.signup_name = user_name
+                st.session_state.page = "Dashboard"
+
+                clear_analysis()
+
+                st.success(f"Welcome, {user_name}!")
+
+                st.rerun()
 
             else:
 
-                with st.spinner("Creating your account..."):
-
-                    result = signup_user(
-    email.strip(),
-    password,
-    name.strip()
-)
-
-                if isinstance(result, dict) and result.get("success"):
-
-                    user_data = result.get("data") or {}
-                    user_data["displayName"] = name.strip()
-
-                   
-                if isinstance(result, dict) and result.get("success"):
-
-                    user_data = result.get("data") or {}
-
-                    # Restore account details after login
-                    user_email = (
-                        user_data.get("email")
-                        or email.strip()
+                error_message = (
+                    result.get(
+                        "error",
+                        "Account creation failed. Please try again."
                     )
+                    if isinstance(result, dict)
+                    else "Firebase returned an unexpected response."
+                )
 
-                    user_name = (
-                        user_data.get("displayName")
-                        or user_data.get("name")
-                        or user_email.split("@")[0]
-                    )
-
-                    user_data["email"] = user_email
-                    user_data["displayName"] = user_name
-
-                    user_data["localId"] = (
-                        user_data.get("localId")
-                        or user_data.get("uid")
-                        or ""
-                    )
-
-                    st.session_state.logged_in = True
-                    st.session_state.user = user_data
-                    st.session_state.signup_name = user_name
-                    st.session_state.page = "Dashboard"
-
-                    clear_analysis()
-
-                    st.success(f"Welcome back, {user_name}!")
-
-                    st.rerun()
-
-                else:
-
-                    error_message = (
-                        result.get(
-                            "error",
-                            "Login failed. Please try again."
-                        )
-                        if isinstance(result, dict)
-                        else "Firebase returned an unexpected response."
-                    )
-
-                    st.error(error_message)
-
-
-        else:
-                   error_message = (
-                        result.get("error", "Account creation failed.")
-                        if isinstance(result, dict)
-                        else "Firebase returned an unexpected response."
-                    )
-        st.error(error_message)
-
-
+                st.error(error_message)
 # ==================================================
 # 7. LOGIN
 # ==================================================
@@ -912,7 +898,15 @@ def show_project_analyzer():
                 ):
 
                     agent = SoftwareDeveloperAgent()
+                    user = st.session_state.get("user") or {}
 
+                    user_id = user.get("localId") or user.get("uid")
+
+                    if not user_id:
+                     st.error("User ID not found. Please login again.")
+                     st.stop()
+
+                    agent = SoftwareDeveloperAgent(user_id=user_id)
 # Save the same agent instance for the chatbot
                     st.session_state.agent = agent
 
@@ -1713,19 +1707,26 @@ def show_final_report():
             st.error(
                 f"Unable to generate PDF: {error}"
             )
-
-
-# ==================================================
 # ==================================================
 # 10. DASHBOARD
 # ==================================================
-# ==================================================
-# 10. DASHBOARD
-# ==================================================
-
 def get_generated_projects():
-    """Return saved project folders, newest first."""
-    projects_root = Path(__file__).resolve().parent / "generated_projects"
+    """Return only projects belonging to the logged-in user."""
+
+    user = st.session_state.get("user") or {}
+
+    user_id = user.get("localId") or user.get("uid")
+
+    if not user_id:
+        return []
+
+    base_path = Path(__file__).resolve().parent
+
+    projects_root = (
+        base_path
+        / "generated_projects"
+        / str(user_id)
+    )
 
     if not projects_root.exists():
         return []
@@ -1734,6 +1735,7 @@ def get_generated_projects():
         folder for folder in projects_root.iterdir()
         if folder.is_dir()
     ]
+
     return sorted(
         projects,
         key=lambda folder: folder.stat().st_mtime,
@@ -1796,14 +1798,14 @@ def show_dashboard():
 
     issue_text = str(latest_results.get("bug_report") or "")
     issue_match = re.search(
-        r"Potential issues found:\\s*(\\d+)",
+      r"Potential issues found:\s*(\d+)",
         issue_text,
         re.IGNORECASE
     )
     issue_count = int(issue_match.group(1)) if issue_match else 0
 
     test_text = str(latest_results.get("test_execution") or "")
-    test_match = re.search(r"(\\d+)\\s+passed", test_text, re.IGNORECASE)
+    test_match = re.search(r"(\d+)\s+passed", test_text, re.IGNORECASE)
     passed_count = int(test_match.group(1)) if test_match else 0
 
     c1, c2, c3 = st.columns(3)

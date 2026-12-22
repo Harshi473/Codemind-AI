@@ -1,4 +1,3 @@
-
 import requests
 import streamlit as st
 
@@ -337,5 +336,3 @@ def change_password(email, current_password, new_password):
             )
         }
     }
-
-

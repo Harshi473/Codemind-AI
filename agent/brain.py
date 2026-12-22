@@ -1,7 +1,9 @@
-
 import os
 import ast
+import re
 import time
+from pathlib import Path
+import streamlit as st
 
 from dotenv import load_dotenv
 from google import genai
@@ -144,8 +146,8 @@ def build_final_report(results):
 
 class SoftwareDeveloperAgent:
 
-    def __init__(self):
-
+    def __init__(self, user_id=None):
+        self.user_id = user_id
         self.project_path = "workspace"
         self.target_file = "sample.py"
 
@@ -157,7 +159,13 @@ class SoftwareDeveloperAgent:
 
         self.model = "gemini-3.5-flash-lite"
 
-        api_key = os.getenv("GEMINI_API_KEY")
+        try:
+            api_key = (
+                os.getenv("GEMINI_API_KEY")
+                or st.secrets.get("GEMINI_API_KEY")
+            )
+        except Exception:
+            api_key = os.getenv("GEMINI_API_KEY")
 
         if api_key:
 
@@ -165,8 +173,7 @@ class SoftwareDeveloperAgent:
 
                 self.code_fixer = CodeFixer()
                 self.client = genai.Client(api_key=api_key)
-                self.task_generator = TaskCodeGenerator()
-
+                self.task_generator = TaskCodeGenerator(user_id=self.user_id)
                 print("[Agent] Gemini services initialized.")
 
             except Exception as error:
@@ -191,39 +198,114 @@ class SoftwareDeveloperAgent:
 
         print("\n[Agent] Starting task-based project generation...")
 
-        if not self.task_generator:
-
+        if not task or not str(task).strip():
             return {
                 "success": False,
-                "message": "Task Generator is unavailable.",
+                "message": "Please provide a valid project requirement.",
                 "project_path": None,
                 "files": []
             }
 
+        user_id = self.user_id
+
+        if not user_id or not isinstance(user_id, str):
+            return {
+                "success": False,
+                "message": "Firebase user ID is missing. Please log in again.",
+                "project_path": None,
+                "files": []
+            }
+
+        user_id = user_id.strip()
+
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", user_id):
+            return {
+                "success": False,
+                "message": "Invalid Firebase user ID.",
+                "project_path": None,
+                "files": []
+            }
+
+        if not self.task_generator:
+            try:
+                self.task_generator = TaskCodeGenerator(user_id=user_id)
+            except Exception as error:
+                return {
+                    "success": False,
+                    "message": f"Task Generator initialization failed: {error}",
+                    "project_path": None,
+                    "files": []
+                }
+
         try:
+            result = self.task_generator.generate_project(
+                str(task).strip(),
+                user_id=user_id
+            )
 
-            result = self.task_generator.generate_project(task)
-
-            if not result.get("success"):
-
-                print(
-                    "[Agent] Project generation failed:",
-                    result.get("message")
+            if not isinstance(result, dict):
+                raise ValueError(
+                    "Task generator returned an invalid result."
                 )
 
-                return result
+            project_path = result.get("project_path")
 
-            self.generated_project_path = result["project_path"]
+            if not project_path:
+                raise RuntimeError(
+                    result.get("message", "Project path was not returned.")
+                )
 
-            self.project_path = self.generated_project_path
+            project_path = Path(project_path).resolve()
 
+            if not project_path.exists() or not project_path.is_dir():
+                raise FileNotFoundError(
+                    f"Generated project folder was not found: {project_path}"
+                )
+
+            # Normalize the TaskCodeGenerator result for the agent pipeline.
+            # save_project() returns project_path/files_created, not success/files.
+            generated_files = []
+
+            ignored_directories = {
+                "__pycache__",
+                ".pytest_cache",
+                ".venv",
+                "venv",
+                "node_modules",
+                ".git"
+            }
+
+            for file_path in sorted(project_path.rglob("*")):
+                if not file_path.is_file():
+                    continue
+
+                if any(
+                    part in ignored_directories
+                    for part in file_path.parts
+                ):
+                    continue
+
+                generated_files.append({
+                    "path": file_path.relative_to(project_path).as_posix()
+                })
+
+            result["success"] = True
+            result["project_path"] = str(project_path)
+            result["files"] = generated_files
+            result["files_created"] = len(generated_files)
+            result.setdefault(
+                "message",
+                "Project generated successfully."
+            )
+
+            self.generated_project_path = str(project_path)
+            self.project_path = str(project_path)
             self.target_file = "main.py"
 
             print(
                 "\n[Agent] Working directory changed to:",
                 self.project_path
             )
-
             print(
                 "[Agent] Generated project is ready for analysis."
             )
@@ -231,6 +313,10 @@ class SoftwareDeveloperAgent:
             return result
 
         except Exception as error:
+            print(
+                "[Agent] Project generation failed:",
+                error
+            )
 
             return {
                 "success": False,
@@ -242,23 +328,48 @@ class SoftwareDeveloperAgent:
     # ========================================================
     # 6. PROJECT FILE MANAGEMENT
     # ========================================================
+def get_project_files(self):
 
-    def get_project_files(self):
+    return list_python_files(self.project_path)
 
-        return list_python_files(self.project_path)
 
-    def get_target_file(self):
+def get_target_file(self):
 
-        files = self.get_project_files()
+    files = self.get_project_files()
 
-        if not files:
-            return None
+    if not files:
+        return None
 
-        if self.target_file in files:
-            return self.target_file
+    # 1. Prefer main.py
+    if "main.py" in files:
+        return "main.py"
 
-        return files[0]
+    # 2. Prefer common entry-point files
+    preferred_files = [
+        "app.py",
+        "run.py",
+        "manage.py",
+        "cli.py"
+    ]
 
+    for preferred in preferred_files:
+        if preferred in files:
+            return preferred
+
+    # 3. Avoid selecting package initialization files
+    ignored_names = {
+        "__init__.py",
+        "conftest.py"
+    }
+
+    source_files = [
+        file_name
+        for file_name in files
+        if Path(file_name).name not in ignored_names
+    ]
+
+    return source_files[0] if source_files else files[0]
+    
     # ========================================================
     # 7. PROJECT EXPLORATION
     # ========================================================

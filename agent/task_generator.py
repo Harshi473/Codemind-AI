@@ -4,11 +4,12 @@ import json
 import os
 import re
 import time
+import random
 import shutil
+import streamlit as st
 
 from pathlib import Path
 from datetime import datetime
-
 from dotenv import load_dotenv
 from google import genai
 
@@ -18,631 +19,334 @@ load_dotenv()
 
 class TaskCodeGenerator:
 
-    def __init__(self):
+    def __init__(self, user_id=None):
 
-        api_key = os.getenv("GEMINI_API_KEY")
+        # ==========================================
+        # USER IDENTIFICATION
+        # ==========================================
+
+        self.user_id = user_id
+
+        # ==========================================
+        # GEMINI API CONFIGURATION
+        # ==========================================
+
+        try:
+            api_key = (
+                st.secrets.get("GEMINI_API_KEY")
+                or os.getenv("GEMINI_API_KEY")
+            )
+
+        except Exception:
+            api_key = os.getenv("GEMINI_API_KEY")
 
         if not api_key:
             raise ValueError(
-                "GEMINI_API_KEY not found. Check your .env file."
+                "GEMINI_API_KEY not found. "
+                "Check your .env file or Streamlit secrets."
             )
 
         self.client = genai.Client(api_key=api_key)
 
-        # Keep the model configuration used by your project.
         self.model = "gemini-3.5-flash-lite"
 
-        self.output_root = Path("generated_projects")
-        self.output_root.mkdir(parents=True, exist_ok=True)
+        # ==========================================
+        # PROJECT STORAGE
+        # ==========================================
+
+        current_file = Path(__file__).resolve()
+
+        if current_file.parent.name == "agent":
+            project_root = current_file.parent.parent
+        else:
+            project_root = current_file.parent
+
+        self.base_output_root = (
+            project_root / "generated_projects"
+        )
+
+        self.output_root = self.base_output_root
+
+        self.output_root.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # ==========================================
+        # GENERATION LIMITS
+        # ==========================================
 
         self.max_files = 15
         self.max_file_size = 50000
-        self.max_attempts = 3
+        self.max_attempts = 4
 
-    # ========================================================
-    # PROJECT NAME
-    # ========================================================
+    # ==============================================
+    # 1. CREATE PROJECT NAME
+    # ==============================================
 
     def create_project_name(self, task):
 
-        name = re.sub(
-            r"[^a-zA-Z0-9]+",
-            "_",
+        words = re.findall(
+            r"[a-zA-Z0-9]+",
             task.lower()
         )
 
-        name = name.strip("_")
+        project_name = "_".join(words[:5])
 
-        return name[:40] or "generated_project"
+        if not project_name:
+            project_name = "python_project"
 
-    # ========================================================
-    # INITIAL GENERATION PROMPT
-    # ========================================================
+        timestamp = datetime.now().strftime(
+            "%Y%m%d_%H%M%S_%f"
+        )
+
+        return f"{project_name}_{timestamp}"
+
+    # ==============================================
+    # 2. BUILD GENERATION PROMPT
+    # ==============================================
 
     def build_prompt(self, task):
 
-        return f"""
-You are a senior Python software architect and developer.
+        prompt = f"""
+You are an expert Python software developer.
 
-Build a COMPLETE, FUNCTIONAL Python project for this task:
+Your task is to generate a complete and working
+Python project based on the user's requirement.
+
+USER REQUIREMENT:
 
 {task}
 
-RETURN ONLY A VALID JSON OBJECT.
+IMPORTANT RULES:
 
-Required JSON structure:
+1. Generate Python-based projects only.
+2. Create complete and functional source code.
+3. Use proper file names and folder structure.
+4. Include requirements.txt when external packages are needed.
+5. Include README.md with setup and execution instructions.
+6. Include error handling wherever necessary.
+7. Write clean, readable and maintainable Python code.
+8. Do not generate incomplete placeholder code.
+9. Do not include explanations outside the JSON.
+10. Maximum number of files: {self.max_files}.
+11. Each file must be below {self.max_file_size} characters.
+12. Include test cases for major functionality.
+13. Use relative paths for project files.
+14. Ensure all generated Python files have valid syntax.
+15. Never put Markdown code fences inside source file content.
+16. Use correct Python indentation and complete import statements.
+17. Ensure imports refer to modules and functions that actually exist.
+18. Ensure main.py can run with the generated project modules.
+19. Include runnable pytest tests for the major requirements.
+20. Return file contents as JSON strings with all newlines and quotes escaped correctly.
+
+Return ONLY valid JSON in this exact structure:
 
 {{
     "project_name": "project_name",
     "files": [
         {{
             "path": "main.py",
-            "content": "complete source code"
+            "content": "Python source code here"
         }},
         {{
-            "path": "tests/test_main.py",
-            "content": "complete pytest tests"
+            "path": "requirements.txt",
+            "content": "package_name"
         }},
         {{
             "path": "README.md",
-            "content": "documentation"
+            "content": "Project instructions"
         }}
     ]
 }}
 
-STRICT REQUIREMENTS:
-
-1. Generate complete working source code.
-2. Generate all necessary project files.
-3. Include pytest test files.
-4. Every Python file must have valid Python syntax.
-5. Use correct Python indentation.
-6. Check all brackets, parentheses and quotation marks.
-7. Use valid multiline strings.
-8. Never put Markdown code fences inside Python files.
-9. Never leave incomplete functions or placeholders.
-10. Ensure imports match actual generated module names.
-11. Ensure tests use existing functions and classes.
-12. Avoid circular imports.
-13. Use safe relative file paths.
-14. Keep the project modular.
-15. Include proper exception handling.
-16. Do not include unnecessary dependencies.
-17. Do not put explanations outside the JSON.
-18. Do not use invalid JSON escape sequences.
-
-IMPORTANT PYTHON RULES:
-
-- Use four spaces for indentation.
-- Close every bracket and parenthesis.
-- Use valid single or double quoted strings.
-- Use triple quotes for multiline strings.
-- Do not mix Python code with Markdown.
-- Check every Python file before returning.
-
-Return the complete JSON project only.
+Make sure the JSON is valid.
 """
 
-    # ========================================================
-    # GEMINI REQUEST
-    # ========================================================
+        return prompt
 
-    def generate_ai_response(self, prompt):
-
-        for attempt in range(3):
-
-            try:
-
-                print(
-                    f"[Task Generator] Gemini attempt "
-                    f"{attempt + 1}/3..."
-                )
-
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=prompt
-                )
-
-                if not response or not response.text:
-
-                    raise ValueError(
-                        "Gemini returned an empty response."
-                    )
-
-                return response.text
-
-            except Exception as error:
-
-                error_text = str(error)
-
-                print(
-                    f"[Task Generator] Gemini error: "
-                    f"{error_text}"
-                )
-
-                temporary_errors = [
-                    "503",
-                    "UNAVAILABLE",
-                    "429",
-                    "RESOURCE_EXHAUSTED",
-                    "INTERNAL",
-                    "TIMEOUT"
-                ]
-
-                is_temporary = any(
-                    item in error_text.upper()
-                    for item in temporary_errors
-                )
-
-                if attempt < 2 and is_temporary:
-
-                    wait_time = 5 * (attempt + 1)
-
-                    print(
-                        f"[Task Generator] Retrying in "
-                        f"{wait_time} seconds..."
-                    )
-
-                    time.sleep(wait_time)
-
-                    continue
-
-                raise
-
-        raise RuntimeError(
-            "Gemini failed after multiple attempts."
-        )
-
-    # ========================================================
-    # JSON EXTRACTION
-    # ========================================================
+    # ==============================================
+    # 3. EXTRACT JSON RESPONSE
+    # ==============================================
 
     def extract_json(self, response_text):
 
-        if not isinstance(response_text, str):
-
+        if not response_text:
             raise ValueError(
-                "Gemini response must be text."
+                "Gemini returned an empty response."
             )
 
-        text = response_text.strip()
+        response_text = response_text.strip()
 
-        # Remove Markdown code fences if present.
-        text = re.sub(
+        response_text = re.sub(
             r"^```(?:json)?\s*",
             "",
-            text,
+            response_text,
             flags=re.IGNORECASE
         )
 
-        text = re.sub(
+        response_text = re.sub(
             r"\s*```$",
             "",
-            text
+            response_text
         )
 
-        try:
+        start = response_text.find("{")
+        end = response_text.rfind("}")
 
-            return json.loads(text)
-
-        except json.JSONDecodeError:
-
-            pass
-
-        # Find the first valid JSON object.
-        decoder = json.JSONDecoder()
-
-        start = text.find("{")
-
-        if start == -1:
-
+        if start == -1 or end == -1:
             raise ValueError(
-                "Gemini response does not contain JSON."
+                "Valid JSON was not found in Gemini response."
             )
 
+        json_text = response_text[start:end + 1]
+
         try:
-
-            data, _ = decoder.raw_decode(text[start:])
-
-            return data
+            return json.loads(json_text)
 
         except json.JSONDecodeError as error:
-
             raise ValueError(
-                f"Invalid JSON returned by Gemini: {error}"
-            ) from error
-
-    # ========================================================
-    # VALIDATE FILE PATH
-    # ========================================================
-
-    def validate_file_path(self, file_path):
-
-        if not isinstance(file_path, str):
-
-            raise ValueError(
-                "File path must be a string."
+                f"Gemini returned invalid JSON: {error}"
             )
 
-        if not file_path.strip():
+    # ==============================================
+    # 4. VALIDATE PROJECT FILES
+    # ==============================================
 
-            raise ValueError(
-                "File path cannot be empty."
-            )
-
-        relative = Path(file_path)
-
-        if relative.is_absolute():
-
-            raise ValueError(
-                f"Absolute paths are not allowed: {file_path}"
-            )
-
-        if ".." in relative.parts:
-
-            raise ValueError(
-                f"Unsafe file path: {file_path}"
-            )
-
-        if not relative.parts:
-
-            raise ValueError(
-                f"Invalid file path: {file_path}"
-            )
-
-        if any(":" in part for part in relative.parts):
-
-            raise ValueError(
-                f"Invalid file path: {file_path}"
-            )
-
-        allowed_extensions = {
-            ".py",
-            ".md",
-            ".txt",
-            ".json"
-        }
-
-        if relative.suffix.lower() not in allowed_extensions:
-
-            raise ValueError(
-                f"Unsupported file type: {file_path}"
-            )
-
-        return relative
-
-    # ========================================================
-    # GET PYTHON SYNTAX ERRORS
-    # ========================================================
-
-    def get_syntax_error_details(self, data):
-
-        details = []
-
-        if not isinstance(data, dict):
-
-            return details
-
-        files = data.get("files", [])
+    def validate_files(self, files):
 
         if not isinstance(files, list):
-
-            return details
-
-        for file_data in files:
-
-            if not isinstance(file_data, dict):
-
-                continue
-
-            file_path = file_data.get("path", "")
-            content = file_data.get("content", "")
-
-            if (
-                not isinstance(file_path, str)
-                or not file_path.lower().endswith(".py")
-                or not isinstance(content, str)
-            ):
-
-                continue
-
-            try:
-
-                compile(
-                    content,
-                    file_path,
-                    "exec"
-                )
-
-            except SyntaxError as error:
-
-                line_number = error.lineno or 1
-
-                lines = content.splitlines()
-
-                start = max(
-                    0,
-                    line_number - 4
-                )
-
-                end = min(
-                    len(lines),
-                    line_number + 3
-                )
-
-                context = "\n".join(
-                    f"{index + 1}: {lines[index]}"
-                    for index in range(start, end)
-                )
-
-                details.append({
-                    "path": file_path,
-                    "content": content,
-                    "line": line_number,
-                    "error": error.msg,
-                    "context": context
-                })
-
-        return details
-
-    # ========================================================
-    # VALIDATE COMPLETE PROJECT
-    # ========================================================
-
-    def validate_response(self, data):
-
-        if not isinstance(data, dict):
-
             raise ValueError(
-                "Gemini response must be a JSON object."
+                "Generated files must be a list."
             )
 
-        files = data.get("files")
-
-        if not isinstance(files, list) or not files:
-
+        if not files:
             raise ValueError(
-                "Project must contain a non-empty files list."
+                "Gemini did not generate any project files."
             )
 
         if len(files) > self.max_files:
-
             raise ValueError(
-                f"Project exceeds maximum file limit "
-                f"({self.max_files})."
+                f"Maximum {self.max_files} files allowed."
             )
+
+        validated_files = []
+
+        allowed_extensions = (
+            ".py",
+            ".txt",
+            ".md",
+            ".json",
+            ".csv",
+            ".html",
+            ".css",
+            ".js",
+            ".sql",
+            ".yaml",
+            ".yml",
+            ".toml",
+            ".ini"
+        )
 
         seen_paths = set()
 
         for file_data in files:
 
             if not isinstance(file_data, dict):
-
                 raise ValueError(
-                    "Each file must be a JSON object."
+                    "Invalid file information."
                 )
 
             file_path = file_data.get("path")
             content = file_data.get("content")
 
-            relative = self.validate_file_path(file_path)
+            if not isinstance(file_path, str):
+                raise ValueError("Invalid file path.")
 
             if not isinstance(content, str):
+                raise ValueError("Invalid file content.")
 
+            file_path = file_path.strip().replace("\\", "/")
+
+            if not file_path:
+                raise ValueError("Empty file path.")
+
+            relative_path = Path(file_path)
+
+            if relative_path.is_absolute():
                 raise ValueError(
-                    f"Invalid content for {file_path}."
+                    "Absolute file paths are not allowed."
                 )
 
-            normalized_path = relative.as_posix().lower()
+            if ".." in relative_path.parts:
+                raise ValueError(
+                    "Invalid directory traversal path."
+                )
+
+            if not relative_path.parts:
+                raise ValueError("Empty file path.")
+
+            if relative_path.suffix.lower() not in allowed_extensions:
+                raise ValueError(
+                    f"Unsupported file type: {relative_path.suffix}"
+                )
+
+            normalized_path = relative_path.as_posix().lower()
 
             if normalized_path in seen_paths:
-
                 raise ValueError(
                     f"Duplicate file path: {file_path}"
                 )
 
             seen_paths.add(normalized_path)
 
-            if len(content.encode("utf-8")) > self.max_file_size:
-
+            if len(content) > self.max_file_size:
                 raise ValueError(
-                    f"File is too large: {file_path}"
+                    f"File too large: {file_path}"
                 )
 
-            if relative.suffix.lower() == ".py":
+            if relative_path.suffix.lower() == ".py":
 
                 try:
-
-                    compile(
-                        content,
-                        file_path,
-                        "exec"
-                    )
+                    ast.parse(content)
 
                 except SyntaxError as error:
-
                     raise ValueError(
                         f"Python syntax error in "
-                        f"{file_path}: line "
-                        f"{error.lineno}: {error.msg}"
-                    ) from error
+                        f"{file_path}: {error}"
+                    )
 
-        return files
+            validated_files.append({
+                "path": relative_path,
+                "content": content
+            })
 
-    # ========================================================
-    # BUILD TARGETED REPAIR PROMPT
-    # ========================================================
+        return validated_files
 
-    def build_repair_prompt(
-        self,
-        task,
-        syntax_errors
-    ):
+    # ==============================================
+    # 5. SAVE GENERATED FILES
+    # ==============================================
 
-        error_sections = []
+    def save_project(self, project_data):
 
-        for item in syntax_errors:
-
-            error_sections.append(
-                f"""
-FILE TO REPAIR: {item["path"]}
-
-SYNTAX ERROR:
-Line {item["line"]}: {item["error"]}
-
-ERROR CONTEXT:
-{item["context"]}
-
-COMPLETE ORIGINAL FILE:
-{item["content"]}
-"""
-            )
-
-        errors_text = "\n\n".join(error_sections)
-
-        return f"""
-You are an expert Python debugging engineer.
-
-The following project was generated for this task:
-
-{task}
-
-The project contains Python syntax errors.
-
-YOUR TASK:
-
-Repair ONLY the invalid Python files listed below.
-
-{errors_text}
-
-STRICT RULES:
-
-1. Correct every reported syntax error.
-2. Preserve the original file paths exactly.
-3. Preserve the original functionality.
-4. Do not remove important functions or classes.
-5. Check indentation carefully.
-6. Check all brackets and parentheses.
-7. Check all quotation marks.
-8. Use valid Python multiline strings.
-9. Do not add Markdown code fences.
-10. Do not return explanations.
-11. Do not rename the files.
-12. Do not return unchanged files that were not listed.
-13. Return complete corrected file contents, not partial snippets.
-14. Make sure each corrected Python file can compile.
-
-RETURN ONLY VALID JSON IN THIS FORMAT:
-
-{{
-    "files": [
-        {{
-            "path": "exact_original_file_path.py",
-            "content": "complete corrected Python source code"
-        }}
-    ]
-}}
-
-Return every requested repaired file.
-Do not return the complete project.
-"""
-
-    # ========================================================
-    # MERGE REPAIRED FILES
-    # ========================================================
-
-    def merge_repaired_files(
-        self,
-        original_data,
-        repair_data,
-        syntax_errors
-    ):
-
-        original_files = original_data.get("files", [])
-
-        repaired_files = repair_data.get("files", [])
-
-        if not isinstance(repaired_files, list):
-
+        if not isinstance(project_data, dict):
             raise ValueError(
-                "Gemini repair response has no valid files list."
+                "Invalid project data."
             )
 
-        expected_paths = {
-            item["path"]
-            for item in syntax_errors
-        }
-
-        repaired_map = {}
-
-        for item in repaired_files:
-
-            if not isinstance(item, dict):
-
-                continue
-
-            path = item.get("path")
-            content = item.get("content")
-
-            if (
-                not isinstance(path, str)
-                or not isinstance(content, str)
-            ):
-
-                continue
-
-            if path not in expected_paths:
-
-                continue
-
-            repaired_map[path] = content
-
-        missing_files = expected_paths - set(repaired_map)
-
-        if missing_files:
-
-            raise ValueError(
-                "Gemini did not repair all invalid files: "
-                + ", ".join(sorted(missing_files))
-            )
-
-        merged_files = []
-
-        for file_data in original_files:
-
-            updated_file = file_data.copy()
-
-            path = updated_file.get("path")
-
-            if path in repaired_map:
-
-                updated_file["content"] = repaired_map[path]
-
-            merged_files.append(updated_file)
-
-        result = original_data.copy()
-
-        result["files"] = merged_files
-
-        return result
-
-    # ========================================================
-    # SAVE PROJECT
-    # ========================================================
-
-    def save_project(self, project_name, files):
-
-        timestamp = datetime.now().strftime(
-            "%Y%m%d_%H%M%S_%f"
+        files = self.validate_files(
+            project_data.get("files")
         )
 
-        safe_name = self.create_project_name(
-            project_name
+        project_name = self.create_project_name(
+            project_data.get(
+                "project_name",
+                "python_project"
+            )
         )
 
-        folder_name = f"{safe_name}_{timestamp}"
-
-        project_path = self.output_root / folder_name
+        project_path = self.output_root / project_name
 
         project_path.mkdir(
             parents=True,
@@ -651,212 +355,183 @@ Do not return the complete project.
 
         try:
 
+            resolved_project = project_path.resolve()
+
             for file_data in files:
 
-                relative_path = self.validate_file_path(
-                    file_data["path"]
-                )
+                relative_path = file_data["path"]
 
-                target_path = (
+                destination = (
                     project_path / relative_path
                 ).resolve()
 
-                resolved_project = project_path.resolve()
-
                 if (
-                    target_path != resolved_project
-                    and resolved_project not in target_path.parents
+                    destination != resolved_project
+                    and resolved_project not in destination.parents
                 ):
-
                     raise ValueError(
-                        f"Unsafe output path: {relative_path}"
+                        "Invalid project file destination."
                     )
 
-                target_path.parent.mkdir(
+                destination.parent.mkdir(
                     parents=True,
                     exist_ok=True
                 )
 
-                target_path.write_text(
+                destination.write_text(
                     file_data["content"],
                     encoding="utf-8"
                 )
 
-            return project_path
+            return {
+                "project_path": str(project_path),
+                "project_name": project_name,
+                "files_created": len(files),
+                "generation_report": (
+                    "Project generated successfully."
+                )
+            }
 
         except Exception:
 
-            shutil.rmtree(
-                project_path,
-                ignore_errors=True
-            )
+            if project_path.exists():
+                shutil.rmtree(
+                    project_path,
+                    ignore_errors=True
+                )
 
             raise
 
-    # ========================================================
-    # MAIN PROJECT GENERATION
-    # ========================================================
+    # ==============================================
+    # 6. GENERATE PROJECT USING GEMINI
+    # ==============================================
 
-    def generate_project(self, task):
+    def generate_project(self, task, user_id=None):
 
         if not isinstance(task, str) or not task.strip():
+            raise ValueError(
+                "Please provide a valid project requirement."
+            )
 
-            return {
-                "success": False,
-                "message": "Please enter a valid project task.",
-                "project_path": None
-            }
+        # ==========================================
+        # FIREBASE USER IDENTIFICATION
+        # ==========================================
 
-        print("\n===== AI PROJECT GENERATION =====")
+        user_id = user_id or self.user_id
 
-        print(
-            "[Task Generator] Understanding user task..."
-        )
+        if not user_id or not isinstance(user_id, str):
+            raise ValueError(
+                "Valid Firebase user ID is required."
+            )
+
+        user_id = user_id.strip()
+
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", user_id):
+            raise ValueError("Invalid Firebase user ID.")
+
+        self.user_id = user_id
+
+        # ==========================================
+        # ACCOUNT-WISE PROJECT STORAGE
+        # ==========================================
+
+        self.output_root = self.base_output_root / user_id
+        self.output_root.mkdir(parents=True, exist_ok=True)
+
+        # ==========================================
+        # GENERATION + VALIDATION RETRIES
+        # ==========================================
 
         base_prompt = self.build_prompt(task)
+        prompt = base_prompt
+        last_error = None
 
-        last_error = ""
-
-        for generation_attempt in range(self.max_attempts):
-
+        for attempt in range(1, self.max_attempts + 1):
             try:
-
                 print(
-                    f"\n[Task Generator] Project generation "
-                    f"attempt {generation_attempt + 1}/"
-                    f"{self.max_attempts}..."
+                    f"Generating Python project... "
+                    f"Attempt {attempt}/{self.max_attempts}"
                 )
 
-                # --------------------------------------------
-                # INITIAL GENERATION
-                # --------------------------------------------
-
-                response_text = self.generate_ai_response(
-                    base_prompt
+                response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config={
+                        "response_mime_type": "application/json",
+                        "temperature": 0.2
+                    }
                 )
 
-                data = self.extract_json(response_text)
-
-                # --------------------------------------------
-                # SYNTAX VALIDATION
-                # --------------------------------------------
-
-                syntax_errors = (
-                    self.get_syntax_error_details(data)
-                )
-
-                if syntax_errors:
-
-                    print(
-                        "[Task Generator] Python syntax errors found."
+                response_text = getattr(response, "text", None)
+                if not response_text or not response_text.strip():
+                    raise ValueError(
+                        "Gemini returned an empty response. "
+                        "The response may have been blocked or truncated."
                     )
 
-                    for item in syntax_errors:
-
-                        print(
-                            f"[Task Generator] Invalid file: "
-                            f"{item['path']}"
-                        )
-
-                        print(
-                            f"[Task Generator] Line "
-                            f"{item['line']}: {item['error']}"
-                        )
-
-                    # ----------------------------------------
-                    # TARGETED REPAIR
-                    # ----------------------------------------
-
-                    repair_prompt = self.build_repair_prompt(
-                        task,
-                        syntax_errors
+                project_data = self.extract_json(response_text)
+                if not isinstance(project_data, dict):
+                    raise ValueError(
+                        "Gemini response must contain a JSON object."
                     )
 
-                    print(
-                        "[Task Generator] Requesting targeted "
-                        "file repairs from Gemini..."
-                    )
-
-                    repair_response = self.generate_ai_response(
-                        repair_prompt
-                    )
-
-                    repair_data = self.extract_json(
-                        repair_response
-                    )
-
-                    data = self.merge_repaired_files(
-                        data,
-                        repair_data,
-                        syntax_errors
-                    )
-
-                # --------------------------------------------
-                # FINAL VALIDATION
-                # --------------------------------------------
-
-                files = self.validate_response(data)
-
-                print(
-                    "[Task Generator] All Python files "
-                    "passed syntax validation."
-                )
-
-                # --------------------------------------------
-                # SAVE PROJECT
-                # --------------------------------------------
-
-                project_name = data.get(
-                    "project_name",
-                    self.create_project_name(task)
-                )
-
-                project_path = self.save_project(
-                    project_name,
-                    files
-                )
-
-                print(
-                    "\n[Task Generator] Project generated "
-                    "successfully!"
-                )
-
-                print(
-                    f"[Task Generator] Saved at: {project_path}"
-                )
-
-                return {
-                    "success": True,
-                    "message": "Project generated successfully.",
-                    "project_name": project_name,
-                    "project_path": str(project_path),
-                    "files": files
-                }
+                result = self.save_project(project_data)
+                print("Project generated successfully!")
+                print("Project location:", result["project_path"])
+                return result
 
             except Exception as error:
-
-                last_error = str(error)
+                last_error = error
+                error_message = str(error)
+                error_lower = error_message.lower()
 
                 print(
-                    f"[Task Generator] Generation failed: "
-                    f"{last_error}"
+                    f"Generation attempt {attempt} failed: "
+                    f"{error_message}"
                 )
 
-                if generation_attempt < self.max_attempts - 1:
+                if attempt >= self.max_attempts:
+                    break
 
+                # Provider capacity / temporary network / rate-limit errors.
+                is_temporary = any(token in error_lower for token in (
+                    "503", "unavailable", "429", "resource_exhausted",
+                    "500", "internal", "502", "504", "deadline",
+                    "timed out", "timeout", "connection reset"
+                ))
+
+                if is_temporary:
+                    # Exponential backoff with jitter reduces repeated bursts.
+                    wait_time = min(5 * (2 ** (attempt - 1)), 40)
+                    wait_time += random.uniform(0.5, 2.5)
                     print(
-                        "[Task Generator] Starting a new "
-                        "generation attempt..."
+                        "Gemini is temporarily busy or unavailable. "
+                        f"Retrying in about {wait_time:.1f} seconds..."
                     )
+                    time.sleep(wait_time)
+                    # Retry the same request; don't change a valid prompt
+                    # just because the provider is temporarily unavailable.
+                    prompt = base_prompt
+                    continue
 
-                    time.sleep(2)
+                # Invalid JSON, empty output, or invalid generated Python:
+                # ask the model to correct the specific previous failure.
+                prompt = (
+                    base_prompt
+                    + "\n\nPREVIOUS GENERATION VALIDATION ERROR:\n"
+                    + error_message
+                    + "\n\nREGENERATION INSTRUCTIONS:\n"
+                    + "Fix the exact error above. Return one complete project. "
+                    + "Check every Python file for syntax, indentation, quotes, "
+                    + "brackets, imports, and complete statements. Ensure every "
+                    + "import points to a file or installed package included in "
+                    + "the project. Do not use Markdown code fences. Return only "
+                    + "a valid JSON object with project_name and files."
+                )
 
-        print(
-            "\n[Task Generator] All generation attempts failed."
+                time.sleep(min(2 * attempt, 6))
+
+        raise RuntimeError(
+            f"Project generation failed after {self.max_attempts} attempts. "
+            f"Last error: {last_error}"
         )
-
-        return {
-            "success": False,
-            "message": last_error or "Project generation failed.",
-            "project_path": None
-        }
