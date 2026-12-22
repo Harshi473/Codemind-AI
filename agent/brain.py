@@ -328,47 +328,46 @@ class SoftwareDeveloperAgent:
     # ========================================================
     # 6. PROJECT FILE MANAGEMENT
     # ========================================================
-def get_project_files(self):
+        def get_project_files(self):
+            return list_python_files(self.project_path)
 
-    return list_python_files(self.project_path)
 
+    def get_target_file(self):
 
-def get_target_file(self):
+        files = self.get_project_files()
 
-    files = self.get_project_files()
+        if not files:
+            return None
 
-    if not files:
-        return None
+        # 1. Prefer main.py
+        if "main.py" in files:
+            return "main.py"
 
-    # 1. Prefer main.py
-    if "main.py" in files:
-        return "main.py"
+        # 2. Prefer common entry-point files
+        preferred_files = [
+            "app.py",
+            "run.py",
+            "manage.py",
+            "cli.py"
+        ]
 
-    # 2. Prefer common entry-point files
-    preferred_files = [
-        "app.py",
-        "run.py",
-        "manage.py",
-        "cli.py"
-    ]
+        for preferred in preferred_files:
+            if preferred in files:
+                return preferred
 
-    for preferred in preferred_files:
-        if preferred in files:
-            return preferred
+        # 3. Avoid selecting package initialization files
+        ignored_names = {
+            "__init__.py",
+            "conftest.py"
+        }
 
-    # 3. Avoid selecting package initialization files
-    ignored_names = {
-        "__init__.py",
-        "conftest.py"
-    }
+        source_files = [
+            file_name
+            for file_name in files
+            if Path(file_name).name not in ignored_names
+        ]
 
-    source_files = [
-        file_name
-        for file_name in files
-        if Path(file_name).name not in ignored_names
-    ]
-
-    return source_files[0] if source_files else files[0]
+        return source_files[0] if source_files else files[0]
     
     # ========================================================
     # 7. PROJECT EXPLORATION
